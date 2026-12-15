@@ -1,0 +1,21 @@
+[package]
+name = "rustopt_native"
+version = "1.0.0"
+edition = "2024"
+description = "High-performance SIMD & Rayon native entity simulation engine for Minecraft 1.21.1 (NeoForge)"
+
+[lib]
+name = "rustopt_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21"
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# Must remain "unwind" so std::panic::catch_unwind catches panics across the JNI boundary.
+panic = "unwind"
+strip = "symbols"

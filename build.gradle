@@ -1,0 +1,219 @@
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+    id 'net.neoforged.moddev' version '2.0.150'
+    id 'idea'
+}
+
+tasks.named('wrapper', Wrapper).configure {
+    distributionType = Wrapper.DistributionType.BIN
+}
+
+version = mod_version
+group = mod_group_id
+
+// ---------------------------------------------------------------------------
+// Host OS/Arch detection for automated Rust native cdylib packaging
+// ---------------------------------------------------------------------------
+def osNameLower = System.getProperty('os.name', '').toLowerCase(Locale.ROOT)
+def osArchLower = System.getProperty('os.arch', '').toLowerCase(Locale.ROOT)
+
+def nativeOs = osNameLower.contains('win') ? 'windows'
+        : (osNameLower.contains('mac') || osNameLower.contains('darwin')) ? 'macos'
+        : 'linux'
+
+def nativeArch = (osArchLower == 'amd64' || osArchLower == 'x86_64' || osArchLower == 'x64') ? 'x86_64'
+        : (osArchLower == 'aarch64' || osArchLower == 'arm64') ? 'aarch64'
+        : osArchLower
+
+def nativePlatformDir = "${nativeOs}-${nativeArch}"
+def nativeLibFileName = nativeOs == 'windows' ? 'rustopt_native.dll'
+        : nativeOs == 'macos' ? 'librustopt_native.dylib'
+        : 'librustopt_native.so'
+
+def cargoExeName = nativeOs == 'windows' ? 'cargo.exe' : 'cargo'
+def userHomeCargo = new File(System.getProperty('user.home'), ".cargo/bin/${cargoExeName}")
+def cargoExecutable = System.getenv('CARGO') ?: (userHomeCargo.exists() ? userHomeCargo.absolutePath : cargoExeName)
+def isGradleOffline = gradle.startParameter.offline
+def skipCargoBuild = providers.gradleProperty('skipCargoBuild')
+        .map { it.equalsIgnoreCase('true') }
+        .getOrElse(false)
+
+sourceSets {
+    compatStubs {
+        java.srcDir('src/compatStubs/java')
+        compileClasspath += configurations.runtimeClasspath
+    }
+    main {
+        resources {
+            srcDir('src/generated/resources')
+            exclude('**/*.bbmodel')
+            exclude('src/generated/**/.cache')
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+base {
+    archivesName = mod_id
+}
+
+// Minecraft 1.21.1 runs on standard Java 21 LTS without preview flags.
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    runs {
+        client {
+            client()
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        server {
+            server()
+            programArgument '--nogui'
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        gameTestServer {
+            type = "gameTestServer"
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        data {
+            data()
+            programArguments.addAll '--mod', project.mod_id, '--all',
+                    '--output', file('src/generated/resources/').getAbsolutePath(),
+                    '--existing', file('src/main/resources/').getAbsolutePath()
+        }
+
+        configureEach {
+            systemProperty 'forge.logging.markers', 'REGISTRIES'
+            logLevel = org.slf4j.event.Level.INFO
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+configurations {
+    runtimeClasspath.extendsFrom localRuntime
+}
+
+dependencies {
+    compileOnly sourceSets.compatStubs.output
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.16'
+}
+
+// ---------------------------------------------------------------------------
+// Automated Rust native compilation & embedding before processResources
+// ---------------------------------------------------------------------------
+def cargoBuild = tasks.register('cargoBuild', Exec) {
+    group = 'build'
+    description = 'Compiles the Rust native core (cdylib) in release mode with LTO.'
+    workingDir = layout.projectDirectory.dir('rust-core').asFile
+
+    def cmd = [cargoExecutable, 'build', '--release']
+    if (isGradleOffline) {
+        cmd.add('--offline')
+    }
+    commandLine(cmd)
+
+    inputs.dir(layout.projectDirectory.dir('rust-core/src'))
+    inputs.file(layout.projectDirectory.file('rust-core/Cargo.toml'))
+    outputs.file(layout.projectDirectory.file("rust-core/target/release/${nativeLibFileName}"))
+}
+
+def copyNativeLib = tasks.register('copyNativeLib', Copy) {
+    group = 'build'
+    description = 'Copies the compiled Rust native library into src/main/resources/natives/<os>-<arch>/.'
+    dependsOn(cargoBuild)
+    from(layout.projectDirectory.file("rust-core/target/release/${nativeLibFileName}"))
+    into(layout.projectDirectory.dir("src/main/resources/natives/${nativePlatformDir}"))
+}
+
+def cargoTest = tasks.register('cargoTest', Exec) {
+    group = 'verification'
+    description = 'Runs Rust unit tests for rust-core.'
+    workingDir = layout.projectDirectory.dir('rust-core').asFile
+
+    def cmd = [cargoExecutable, 'test']
+    if (isGradleOffline) {
+        cmd.add('--offline')
+    }
+    commandLine(cmd)
+
+    inputs.dir(layout.projectDirectory.dir('rust-core/src'))
+    inputs.file(layout.projectDirectory.file('rust-core/Cargo.toml'))
+}
+
+if (!skipCargoBuild) {
+    tasks.named('processResources').configure {
+        dependsOn(copyNativeLib)
+    }
+}
+
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
+    if (!skipCargoBuild) {
+        dependsOn(cargoTest, copyNativeLib)
+    }
+}
+
+var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+    var replaceProperties = [
+            minecraft_version      : minecraft_version,
+            minecraft_version_range: minecraft_version_range,
+            neo_version            : neo_version,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : mod_version,
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from "src/main/templates"
+    into "build/generated/sources/modMetadata"
+}
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+publishing {
+    publications {
+        register('mavenJava', MavenPublication) {
+            from components.java
+        }
+    }
+    repositories {
+        maven {
+            url "file://${project.projectDir}/repo"
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+idea {
+    module {
+        downloadSources = true
+        downloadJavadoc = true
+    }
+}

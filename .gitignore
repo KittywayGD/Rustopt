@@ -1,0 +1,17 @@
+# Gradle & IDE outputs
+.gradle/
+build/
+run/
+out/
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.DS_Store
+
+# Rust build artifacts
+rust-core/target/
+
+# Compiled native binaries are generated during build/CI
+src/main/resources/natives/

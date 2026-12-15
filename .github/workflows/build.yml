@@ -1,0 +1,150 @@
+name: Build Universal RustOpt JAR
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-natives:
+    name: Native (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            lib_name: librustopt_native.so
+            run_tests: true
+          - platform: linux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            lib_name: librustopt_native.so
+            run_tests: true
+          - platform: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            lib_name: rustopt_native.dll
+            run_tests: true
+          - platform: windows-aarch64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            lib_name: rustopt_native.dll
+            run_tests: true
+          - platform: macos-aarch64
+            os: macos-14
+            target: aarch64-apple-darwin
+            lib_name: librustopt_native.dylib
+            run_tests: true
+          - platform: macos-x86_64
+            os: macos-14
+            target: x86_64-apple-darwin
+            lib_name: librustopt_native.dylib
+            run_tests: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core -> target
+
+      - name: Run Rust unit tests
+        if: matrix.run_tests
+        working-directory: rust-core
+        run: cargo test --target ${{ matrix.target }}
+
+      - name: Build Rust release cdylib
+        working-directory: rust-core
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Stage native binary
+        shell: bash
+        run: |
+          mkdir -p "dist-natives/${{ matrix.platform }}"
+          cp "rust-core/target/${{ matrix.target }}/release/${{ matrix.lib_name }}" \
+             "dist-natives/${{ matrix.platform }}/${{ matrix.lib_name }}"
+          ls -lh "dist-natives/${{ matrix.platform }}/${{ matrix.lib_name }}"
+
+      - name: Upload native binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.platform }}
+          path: dist-natives/${{ matrix.platform }}/${{ matrix.lib_name }}
+          if-no-files-found: error
+
+  package-universal-jar:
+    name: Package Universal NeoForge 1.21.1 JAR
+    needs: build-natives
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21 LTS
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download all native binaries into resources
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: downloaded-natives
+
+      - name: Assemble src/main/resources/natives/
+        run: |
+          rm -rf src/main/resources/natives
+          mkdir -p src/main/resources/natives
+          for dir in downloaded-natives/native-*; do
+            platform="${dir#downloaded-natives/native-}"
+            mkdir -p "src/main/resources/natives/${platform}"
+            cp -v "${dir}"/* "src/main/resources/natives/${platform}/"
+          done
+          find src/main/resources/natives -type f | sort
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build universal mod JAR & run Java JNI integration tests
+        run: ./gradlew build -PskipCargoBuild=true --no-daemon
+
+      - name: Verify all 6 native binaries are packaged in JAR
+        run: |
+          JAR_FILE=$(ls build/libs/rustopt-*.jar | head -n 1)
+          echo "Inspecting ${JAR_FILE}"
+          jar tf "${JAR_FILE}" | grep "^natives/" | sort
+          COUNT=$(jar tf "${JAR_FILE}" | grep -cE "^natives/.+\.(so|dll|dylib)$")
+          echo "Bundled native libraries: ${COUNT}"
+          test "${COUNT}" -eq 6
+
+      - name: Upload universal JAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustopt-universal-jar
+          path: build/libs/rustopt-*.jar
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/libs/rustopt-*.jar
+          generate_release_notes: true

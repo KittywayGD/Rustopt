@@ -1,0 +1,19 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.rustopt.mixin",
+  "plugin": "com.rustopt.mixin.RustOptMixinPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "ServerLevelMixin",
+    "LivingEntityMixin",
+    "compat.nr.InventoryRadCacheMixin",
+    "compat.nr.EntityExposureEventsMixin",
+    "compat.nr.EntityDoseProcessorMixin",
+    "compat.nr.MutationProcessorMixin",
+    "compat.ae2.StorageServiceMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
