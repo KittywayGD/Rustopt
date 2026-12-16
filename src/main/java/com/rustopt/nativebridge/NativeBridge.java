@@ -19,6 +19,19 @@ public final class NativeBridge {
     /** Entity receives optional SIMD velocity damping. */
     public static final int FLAG_APPLY_DAMPING = 1 << 3;
 
+    /** Client render culling input flag: never cull by angular size or crowd density. */
+    public static final int RENDER_FLAG_ALWAYS_VISIBLE = 1 << 0;
+    /** Client render culling input flag: entity casts a ground shadow. */
+    public static final int RENDER_FLAG_HAS_SHADOW = 1 << 1;
+
+    /** Client render culling output bit: object passed frustum/distance/angular/density culling. */
+    public static final int OUT_VISIBLE = 1 << 0;
+    /** Client render culling output bit: object's ground shadow should render. */
+    public static final int OUT_SHADOW_VISIBLE = 1 << 1;
+
+    /** AI throttling input flag: mob must always run full 20 Hz AI. */
+    public static final int AI_FLAG_PROTECTED = 1 << 0;
+
     private NativeBridge() {
     }
 
@@ -115,5 +128,95 @@ public final class NativeBridge {
             long currPtr,
             long outIdsPtr,
             long outAmountsPtr
+    );
+
+    /**
+     * Runs parallel SIMD frustum, distance, projected angular-size, ground-shadow distance,
+     * and optional 3D crowd-density culling over 64-byte aligned off-heap SoA buffers.
+     *
+     * @return packed {@code long}: {@code (culledObjects << 32) | (culledShadows & 0xFFFFFFFFL)},
+     *         or {@code -1L} on error
+     */
+    public static native long cullRenderBatch(
+            int count,
+            long posXPtr,
+            long posYPtr,
+            long posZPtr,
+            long radiusPtr,
+            long flagsPtr,
+            long planesPtr,
+            long outMaskPtr,
+            double camX,
+            double camY,
+            double camZ,
+            float maxDist,
+            float shadowMaxDist,
+            float minAngularSize,
+            float closeProtectDist,
+            float densityCellSize,
+            int maxPerCell
+    );
+
+    /**
+     * Prioritizes pending chunks to send to a player using distance + camera view direction,
+     * always selecting immediate chunks within {@code immediateRadius} first without throttling.
+     *
+     * @return number of selected indices written into {@code outIndicesPtr}, or {@code -1} on error
+     */
+    public static native int prioritizeChunks(
+            int count,
+            int maxToSelect,
+            int maxOut,
+            long chunkXPtr,
+            long chunkZPtr,
+            long outIndicesPtr,
+            int playerCx,
+            int playerCz,
+            float lookX,
+            float lookZ,
+            float lookBias,
+            float immediateRadius
+    );
+
+    /**
+     * Evaluates distance-based Mob AI throttling in parallel across Rayon threads.
+     *
+     * @return number of mobs scheduled to skip {@code serverAiStep()} on this tick, or {@code -1} on error
+     */
+    public static native int computeAiThrottle(
+            int mobCount,
+            int playerCount,
+            long mobXPtr,
+            long mobYPtr,
+            long mobZPtr,
+            long mobIdPtr,
+            long mobFlagsPtr,
+            long playerXPtr,
+            long playerYPtr,
+            long playerZPtr,
+            long outSkipPtr,
+            float nearDist,
+            float farDist,
+            int midInterval,
+            int farInterval,
+            long gameTime
+    );
+
+    /**
+     * Finds O(N) spatial merge candidate pairs {@code (a, b)} sharing identical {@code typeKey}
+     * within {@code mergeRadius} using Rust's flat 3D spatial hash grid.
+     *
+     * @return number of candidate pairs written into {@code outAPtr}/{@code outBPtr}, or {@code -1} on error
+     */
+    public static native int findSpatialMergePairs(
+            int count,
+            int maxPairs,
+            long posXPtr,
+            long posYPtr,
+            long posZPtr,
+            long typeKeyPtr,
+            long outAPtr,
+            long outBPtr,
+            float mergeRadius
     );
 }

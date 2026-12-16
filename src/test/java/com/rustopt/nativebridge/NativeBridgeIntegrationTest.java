@@ -221,4 +221,181 @@ class NativeBridgeIntegrationTest {
             prev.release(); curr.release(); outIds.release(); outAmounts.release();
         }
     }
+
+    @Test
+    void cullRenderBatchPerformsFrustumShadowAndCrowdDensityCullingThroughJni() {
+        int n = 12;
+        AlignedNativeBuffer posX = AlignedNativeBuffer.ofDoubles(n);
+        AlignedNativeBuffer posY = AlignedNativeBuffer.ofDoubles(n);
+        AlignedNativeBuffer posZ = AlignedNativeBuffer.ofDoubles(n);
+        AlignedNativeBuffer radius = AlignedNativeBuffer.ofFloats(n);
+        AlignedNativeBuffer flags = AlignedNativeBuffer.ofInts(n);
+        AlignedNativeBuffer planes = AlignedNativeBuffer.ofFloats(24);
+        AlignedNativeBuffer outMask = AlignedNativeBuffer.ofInts(n);
+
+        try {
+            // Simple box frustum looking down -Z: x,y in [-100, 100], z in [-100, -0.1]
+            float[] boxPlanes = {
+                    1f, 0f, 0f, 100f,
+                    -1f, 0f, 0f, 100f,
+                    0f, 1f, 0f, 100f,
+                    0f, -1f, 0f, 100f,
+                    0f, 0f, -1f, -0.1f,
+                    0f, 0f, 1f, 100f
+            };
+            for (int p = 0; p < 24; p++) {
+                planes.floats().put(p, boxPlanes[p]);
+            }
+
+            // 0: behind camera -> culled
+            posX.doubles().put(0, 0.0); posY.doubles().put(0, 0.0); posZ.doubles().put(0, 10.0);
+            radius.floats().put(0, 0.5f); flags.ints().put(0, NativeBridge.RENDER_FLAG_HAS_SHADOW);
+
+            // 1..10: 10 mobs packed inside one 2x2x2 cell at z=-20.1..-20.55 (maxPerCell=3)
+            for (int i = 1; i <= 10; i++) {
+                posX.doubles().put(i, 0.2);
+                posY.doubles().put(i, 0.2);
+                posZ.doubles().put(i, -20.1 - (i - 1) * 0.05);
+                radius.floats().put(i, 0.6f);
+                flags.ints().put(i, NativeBridge.RENDER_FLAG_HAS_SHADOW);
+            }
+
+            // 11: protected boss in same cell -> ALWAYS visible
+            posX.doubles().put(11, 0.2); posY.doubles().put(11, 0.2); posZ.doubles().put(11, -20.9);
+            radius.floats().put(11, 0.6f);
+            flags.ints().put(11, NativeBridge.RENDER_FLAG_ALWAYS_VISIBLE | NativeBridge.RENDER_FLAG_HAS_SHADOW);
+
+            long packed = NativeBridge.cullRenderBatch(
+                    n,
+                    posX.getAddress(), posY.getAddress(), posZ.getAddress(),
+                    radius.getAddress(), flags.getAddress(),
+                    planes.getAddress(), outMask.getAddress(),
+                    0.0, 0.0, 0.0,
+                    96.0f, 16.0f, 0.008f, 6.0f, 2.0f, 3
+            );
+
+            assertTrue(packed >= 0L);
+            int culledObj = (int) (packed >>> 32);
+            int culledShad = (int) (packed & 0xFFFF_FFFFL);
+
+            assertEquals(0, outMask.ints().get(0), "Behind camera must be culled");
+            assertEquals(NativeBridge.OUT_VISIBLE, outMask.ints().get(1), "Closest mob kept, shadow culled at z=-20");
+            assertEquals(NativeBridge.OUT_VISIBLE, outMask.ints().get(11), "Protected boss always visible");
+            assertEquals(8, culledObj);  // 1 frustum + 7 crowd density
+            assertEquals(4, culledShad); // 3 kept mobs + 1 boss beyond shadowMaxDist=16
+        } finally {
+            posX.release(); posY.release(); posZ.release();
+            radius.release(); flags.release(); planes.release(); outMask.release();
+        }
+    }
+
+    @Test
+    void prioritizeChunksPrefersImmediateAndForwardChunksThroughJni() {
+        int n = 5;
+        AlignedNativeBuffer cx = AlignedNativeBuffer.ofInts(n);
+        AlignedNativeBuffer cz = AlignedNativeBuffer.ofInts(n);
+        AlignedNativeBuffer out = AlignedNativeBuffer.ofInts(n);
+
+        try {
+            // Player at (0, 0) looking towards +Z
+            // 0: behind (0, -6), 1: ahead (0, +8), 2: immediate (1, -1), 3: far behind (0, -20), 4: immediate (0, 0)
+            cx.ints().put(0, 0).put(1, 0).put(2, 1).put(3, 0).put(4, 0);
+            cz.ints().put(0, -6).put(1, 8).put(2, -1).put(3, -20).put(4, 0);
+
+            int selected = NativeBridge.prioritizeChunks(
+                    n, 3, n,
+                    cx.getAddress(), cz.getAddress(), out.getAddress(),
+                    0, 0,
+                    0.0f, 1.0f,
+                    1.5f, 3.0f
+            );
+
+            assertEquals(3, selected);
+            assertEquals(4, out.ints().get(0));
+            assertEquals(2, out.ints().get(1));
+            assertEquals(1, out.ints().get(2));
+        } finally {
+            cx.release(); cz.release(); out.release();
+        }
+    }
+
+    @Test
+    void computeAiThrottleSkipsDistantMobsAndProtectsNearAndFlaggedThroughJni() {
+        int m = 3;
+        AlignedNativeBuffer mx = AlignedNativeBuffer.ofDoubles(m);
+        AlignedNativeBuffer my = AlignedNativeBuffer.ofDoubles(m);
+        AlignedNativeBuffer mz = AlignedNativeBuffer.ofDoubles(m);
+        AlignedNativeBuffer mid = AlignedNativeBuffer.ofInts(m);
+        AlignedNativeBuffer mflg = AlignedNativeBuffer.ofInts(m);
+        AlignedNativeBuffer outSkip = AlignedNativeBuffer.ofInts(m);
+
+        AlignedNativeBuffer px = AlignedNativeBuffer.ofDoubles(1);
+        AlignedNativeBuffer py = AlignedNativeBuffer.ofDoubles(1);
+        AlignedNativeBuffer pz = AlignedNativeBuffer.ofDoubles(1);
+
+        try {
+            // Player at (0, 64, 0)
+            px.doubles().put(0, 0.0); py.doubles().put(0, 64.0); pz.doubles().put(0, 0.0);
+
+            // 0: near (10 blocks) -> never skipped
+            // 1: far (80 blocks, id=1, gameTime=0 -> (1+0)%4 != 0) -> skipped!
+            // 2: far protected boss (80 blocks, id=2) -> never skipped!
+            mx.doubles().put(0, 10.0).put(1, 80.0).put(2, 80.0);
+            my.doubles().put(0, 64.0).put(1, 64.0).put(2, 64.0);
+            mz.doubles().put(0, 0.0).put(1, 0.0).put(2, 0.0);
+            mid.ints().put(0, 0).put(1, 1).put(2, 2);
+            mflg.ints().put(0, 0).put(1, 0).put(2, NativeBridge.AI_FLAG_PROTECTED);
+
+            int skipped = NativeBridge.computeAiThrottle(
+                    m, 1,
+                    mx.getAddress(), my.getAddress(), mz.getAddress(),
+                    mid.getAddress(), mflg.getAddress(),
+                    px.getAddress(), py.getAddress(), pz.getAddress(),
+                    outSkip.getAddress(),
+                    32.0f, 64.0f, 2, 4, 0L
+            );
+
+            assertEquals(1, skipped);
+            assertEquals(0, outSkip.ints().get(0));
+            assertEquals(1, outSkip.ints().get(1));
+            assertEquals(0, outSkip.ints().get(2));
+        } finally {
+            mx.release(); my.release(); mz.release(); mid.release(); mflg.release(); outSkip.release();
+            px.release(); py.release(); pz.release();
+        }
+    }
+
+    @Test
+    void findSpatialMergePairsMatchesSameTypeNearbyItemsThroughJni() {
+        int n = 4;
+        AlignedNativeBuffer px = AlignedNativeBuffer.ofDoubles(n);
+        AlignedNativeBuffer py = AlignedNativeBuffer.ofDoubles(n);
+        AlignedNativeBuffer pz = AlignedNativeBuffer.ofDoubles(n);
+        AlignedNativeBuffer keys = AlignedNativeBuffer.ofLongs(n);
+        AlignedNativeBuffer outA = AlignedNativeBuffer.ofInts(16);
+        AlignedNativeBuffer outB = AlignedNativeBuffer.ofInts(16);
+
+        try {
+            // 0 & 1: same type (42), 0.7 blocks apart -> MATCH
+            // 2: different type (99), 0.1 blocks away -> IGNORE
+            // 3: same type (42), 10 blocks away -> IGNORE
+            px.doubles().put(0, 0.0).put(1, 0.7).put(2, 0.1).put(3, 10.0);
+            py.doubles().put(0, 64.0).put(1, 64.0).put(2, 64.0).put(3, 64.0);
+            pz.doubles().put(0, 0.0).put(1, 0.0).put(2, 0.0).put(3, 0.0);
+            keys.longs().put(0, 42L).put(1, 42L).put(2, 99L).put(3, 42L);
+
+            int pairs = NativeBridge.findSpatialMergePairs(
+                    n, 16,
+                    px.getAddress(), py.getAddress(), pz.getAddress(),
+                    keys.getAddress(), outA.getAddress(), outB.getAddress(),
+                    1.5f
+            );
+
+            assertEquals(1, pairs);
+            assertEquals(0, outA.ints().get(0));
+            assertEquals(1, outB.ints().get(0));
+        } finally {
+            px.release(); py.release(); pz.release(); keys.release(); outA.release(); outB.release();
+        }
+    }
 }

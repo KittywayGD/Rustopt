@@ -1,6 +1,8 @@
 package com.rustopt.mixin;
 
+import com.rustopt.sim.AiThrottleOffloader;
 import com.rustopt.sim.EntityBatchOffloader;
+import com.rustopt.sim.ItemXpMergeOffloader;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.entity.EntityTickList;
 import org.spongepowered.asm.mixin.Final;
@@ -30,7 +32,10 @@ public abstract class ServerLevelMixin {
             )
     )
     private void rustopt$beforeEntityTick(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
-        EntityBatchOffloader.beginLevelTick((ServerLevel) (Object) this, this.entityTickList);
+        ServerLevel self = (ServerLevel) (Object) this;
+        EntityBatchOffloader.beginLevelTick(self, this.entityTickList);
+        AiThrottleOffloader.beginLevelTick(self, this.entityTickList);
+        ItemXpMergeOffloader.beginLevelTick(self, this.entityTickList);
     }
 
     @Inject(
@@ -43,10 +48,14 @@ public abstract class ServerLevelMixin {
     )
     private void rustopt$afterEntityTick(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
         EntityBatchOffloader.endLevelTick();
+        AiThrottleOffloader.endLevelTick();
+        ItemXpMergeOffloader.endLevelTick();
     }
 
     @Inject(method = "tick", at = @At("RETURN"))
     private void rustopt$onTickReturn(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
         EntityBatchOffloader.endLevelTick();
+        AiThrottleOffloader.endLevelTick();
+        ItemXpMergeOffloader.endLevelTick();
     }
 }

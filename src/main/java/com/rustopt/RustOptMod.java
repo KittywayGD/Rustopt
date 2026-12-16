@@ -1,11 +1,16 @@
 package com.rustopt;
 
+import com.rustopt.client.ClientRenderCompat;
+import com.rustopt.client.RustOptClientInit;
 import com.rustopt.command.RustOptCommand;
 import com.rustopt.compat.ae2.Ae2Compat;
 import com.rustopt.compat.nr.NuclearRadiationCompat;
 import com.rustopt.nativebridge.NativeBridge;
 import com.rustopt.nativebridge.NativeLoader;
+import com.rustopt.sim.AiThrottleOffloader;
+import com.rustopt.sim.ChunkSendOffloader;
 import com.rustopt.sim.EntityBatchOffloader;
+import com.rustopt.sim.ItemXpMergeOffloader;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
@@ -55,6 +60,10 @@ public final class RustOptMod {
 
         NeoForge.EVENT_BUS.addListener(this::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this::onServerStopping);
+
+        if (ClientRenderCompat.isClientDist()) {
+            RustOptClientInit.register(modEventBus);
+        }
     }
 
     public static boolean isNativeReady() {
@@ -64,6 +73,9 @@ public final class RustOptMod {
     private void onConfigLoading(ModConfigEvent.Loading event) {
         if (event.getConfig().getSpec() == RustOptConfig.SPEC) {
             applyConfiguredThreadCount();
+            if (ClientRenderCompat.isClientDist()) {
+                RustOptClientInit.onConfigLoaded();
+            }
         }
     }
 
@@ -97,7 +109,11 @@ public final class RustOptMod {
 
     private void onServerStopping(ServerStoppingEvent event) {
         EntityBatchOffloader.releaseAll();
+        AiThrottleOffloader.releaseAll();
+        ItemXpMergeOffloader.releaseAll();
+        ChunkSendOffloader.releaseAll();
         NuclearRadiationCompat.releaseIfLoaded();
         Ae2Compat.releaseIfLoaded();
+        ClientRenderCompat.releaseIfClient();
     }
 }

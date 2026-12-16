@@ -3,11 +3,15 @@ package com.rustopt.command;
 import com.mojang.brigadier.CommandDispatcher;
 import com.rustopt.RustOptConfig;
 import com.rustopt.RustOptMod;
+import com.rustopt.client.ClientRenderCompat;
 import com.rustopt.compat.ae2.Ae2Compat;
 import com.rustopt.compat.nr.NuclearRadiationCompat;
 import com.rustopt.nativebridge.NativeBridge;
 import com.rustopt.nativebridge.NativeLoader;
+import com.rustopt.sim.AiThrottleOffloader;
+import com.rustopt.sim.ChunkSendOffloader;
 import com.rustopt.sim.EntityBatchOffloader;
+import com.rustopt.sim.ItemXpMergeOffloader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -104,6 +108,41 @@ public final class RustOptCommand {
                 m.totalSkippedTicks()
         )).withStyle(ChatFormatting.GRAY), false);
 
+        ChunkSendOffloader.TelemetrySnapshot ch = ChunkSendOffloader.getMetrics();
+        if (ch.totalChunksSent() > 0L) {
+            source.sendSuccess(() -> Component.literal(String.format(
+                    Locale.ROOT,
+                    "Chunks (Rust dir-sort): avg %.1f µs | %d sent | %d solo bursts paced (last queue: %d)",
+                    ch.avgSortMicros(),
+                    ch.totalChunksSent(),
+                    ch.totalBatchesPaced(),
+                    ch.lastPendingCount()
+            )).withStyle(ChatFormatting.AQUA), false);
+        }
+
+        AiThrottleOffloader.TelemetrySnapshot ai = AiThrottleOffloader.getMetrics();
+        if (ai.lastTotalMobs() > 0 || ai.totalAiTicksSkipped() > 0L) {
+            source.sendSuccess(() -> Component.literal(String.format(
+                    Locale.ROOT,
+                    "AI Throttle (Rust): avg %.1f µs | %d/%d mobs throttled | %d AI ticks saved",
+                    ai.avgMicros(),
+                    ai.lastThrottledMobs(),
+                    ai.lastTotalMobs(),
+                    ai.totalAiTicksSkipped()
+            )).withStyle(ChatFormatting.WHITE), false);
+        }
+
+        ItemXpMergeOffloader.TelemetrySnapshot mg = ItemXpMergeOffloader.getMetrics();
+        if (mg.totalItemsMerged() > 0L || mg.totalOrbsMerged() > 0L || mg.lastItemCount() > 0) {
+            source.sendSuccess(() -> Component.literal(String.format(
+                    Locale.ROOT,
+                    "Spatial Merge (Rust): avg %.1f µs | %d items merged | %d XP orbs merged",
+                    mg.avgMicros(),
+                    mg.totalItemsMerged(),
+                    mg.totalOrbsMerged()
+            )).withStyle(ChatFormatting.WHITE), false);
+        }
+
         // Only displayed when Nuclear Radiation (nuclear_radiation) is installed in the modpack.
         NuclearRadiationCompat.TelemetrySnapshot nr = NuclearRadiationCompat.getMetricsIfLoaded();
         if (nr != null) {
@@ -183,6 +222,39 @@ public final class RustOptCommand {
             )).withStyle(ChatFormatting.GRAY), false);
         }
 
+        // Only displayed on Client / Integrated Server (never loaded on Dedicated Servers).
+        ClientRenderCompat.TelemetrySnapshot client = ClientRenderCompat.getMetricsIfClient();
+        if (client != null && client.totalFrames() > 0L) {
+            boolean clientActive = RustOptConfig.isClientRenderAccelActive();
+            source.sendSuccess(() -> Component.literal("--- Client Render Culling (FPS) ---")
+                    .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD), false);
+
+            source.sendSuccess(() -> Component.literal("Render Accel: ")
+                    .withStyle(ChatFormatting.GRAY)
+                    .append(Component.literal(clientActive
+                                    ? (nativeReady ? "ACTIVE (Rust SIMD Frustum + Crowd LOD)" : "ACTIVE (Java Fallback)")
+                                    : "PAUSED")
+                            .withStyle(clientActive ? ChatFormatting.GREEN : ChatFormatting.YELLOW)), false);
+
+            source.sendSuccess(() -> Component.literal(String.format(
+                    Locale.ROOT,
+                    "FPS: %.1f (%.2f ms/frame) | Rust Cull: avg %.1f µs",
+                    client.avgFps(),
+                    client.avgFrameMs(),
+                    client.avgRustCullMicros()
+            )).withStyle(ChatFormatting.WHITE), false);
+
+            source.sendSuccess(() -> Component.literal(String.format(
+                    Locale.ROOT,
+                    "Culled/frame: %d/%d entities | %d shadows | %d BlockEntities | %d particles",
+                    client.lastCulledEntities(),
+                    client.lastTotalEntities(),
+                    client.lastCulledShadows(),
+                    client.lastCulledBlockEntities(),
+                    client.lastCulledParticles()
+            )).withStyle(ChatFormatting.AQUA), false);
+        }
+
         return 1;
     }
 
@@ -195,8 +267,12 @@ public final class RustOptCommand {
 
     private static int resetStats(CommandSourceStack source) {
         EntityBatchOffloader.resetMetrics();
+        AiThrottleOffloader.resetMetrics();
+        ItemXpMergeOffloader.resetMetrics();
+        ChunkSendOffloader.resetMetrics();
         NuclearRadiationCompat.resetMetricsIfLoaded();
         Ae2Compat.resetMetricsIfLoaded();
+        ClientRenderCompat.resetMetricsIfClient();
         source.sendSuccess(() -> Component.literal("[RustOpt] Telemetry counters reset.")
                 .withStyle(ChatFormatting.GREEN), false);
         return 1;

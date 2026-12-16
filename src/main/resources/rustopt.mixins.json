@@ -7,11 +7,24 @@
   "mixins": [
     "ServerLevelMixin",
     "LivingEntityMixin",
+    "MobMixin",
+    "ItemEntityAccessor",
+    "ItemEntityMixin",
+    "ExperienceOrbAccessor",
+    "ExperienceOrbMixin",
+    "PlayerChunkSenderMixin",
     "compat.nr.InventoryRadCacheMixin",
     "compat.nr.EntityExposureEventsMixin",
     "compat.nr.EntityDoseProcessorMixin",
     "compat.nr.MutationProcessorMixin",
     "compat.ae2.StorageServiceMixin"
+  ],
+  "client": [
+    "client.ParticleAccessor",
+    "client.LevelRendererMixin",
+    "client.EntityRenderDispatcherMixin",
+    "client.BlockEntityRenderDispatcherMixin",
+    "client.SingleQuadParticleMixin"
   ],
   "injectors": {
     "defaultRequire": 1
